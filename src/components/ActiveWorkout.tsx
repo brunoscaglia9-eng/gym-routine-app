@@ -20,6 +20,8 @@ import type {
 } from '../types';
 import { RestTimer } from './RestTimer';
 import { playSetComplete } from '../utils/audio';
+import { getLastWorkingSets, getSuggestion, parseRepRange } from '../utils/progression';
+import { loadSavedWorkout, saveWorkout } from '../utils/activeWorkoutStore';
 
 interface ActiveWorkoutProps {
   day: WorkoutDay;
@@ -40,10 +42,20 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
   onCancelWorkout,
   exerciseLibrary,
 }) => {
+  // Si hay un entreno guardado de este mismo día, se retoma tal cual
+  const [saved] = useState(() => {
+    const s = loadSavedWorkout();
+    return s && s.day.id === day.id ? s : null;
+  });
+
   // Initialize exercises and sets from the day definition
   const [exercises, setExercises] = useState<WorkoutExerciseLog[]>(() => {
+    if (saved) return saved.exercises;
     return day.exercises.map((ex) => {
-      // Find previous workout performance for this exercise if available
+      // Peso precargado según la sesión anterior y la progresión doble
+      const lastSets = getLastWorkingSets(historyLogs, ex.id);
+      const suggestion = getSuggestion(ex, lastSets, settings.weightUnit);
+      const { min } = parseRepRange(ex.targetReps);
       const sets: WorkoutSetLog[] = [];
       const defaultSetsCount = ex.targetSets || 4;
 
@@ -52,8 +64,8 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
           id: `set-${ex.id}-${i}-${Date.now()}`,
           setNumber: i,
           type: 'normal',
-          weight: 0,
-          reps: parseInt(ex.targetReps) || 10,
+          weight: suggestion.weight || lastSets?.[i - 1]?.weight || 0,
+          reps: min || 10,
           completed: false,
         });
       }
@@ -68,17 +80,20 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
     });
   });
 
-  // Elapsed workout time
-  const [startTime] = useState<Date>(new Date());
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  // Elapsed workout time (por reloj real: no se atrasa si el celular se bloquea)
+  const [startTime] = useState<Date>(() => (saved ? new Date(saved.startTime) : new Date()));
+  const [elapsedSeconds, setElapsedSeconds] = useState(() =>
+    Math.max(0, Math.floor((Date.now() - startTime.getTime()) / 1000))
+  );
 
   // Rest timer state
   const [isRestTimerOpen, setIsRestTimerOpen] = useState(false);
   const [restDuration, setRestDuration] = useState(90);
+  const [restToken, setRestToken] = useState(0);
 
   // Finish confirmation modal
   const [showFinishModal, setShowFinishModal] = useState(false);
-  const [sessionNotes, setSessionNotes] = useState('');
+  const [sessionNotes, setSessionNotes] = useState(saved?.notes || '');
 
   // Add extra exercise picker
   const [showAddExtraExercise, setShowAddExtraExercise] = useState(false);
@@ -87,9 +102,35 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
   // Track workout duration
   useEffect(() => {
     const timer = setInterval(() => {
-      setElapsedSeconds((prev) => prev + 1);
+      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startTime.getTime()) / 1000)));
     }, 1000);
     return () => clearInterval(timer);
+  }, [startTime]);
+
+  // Guardar el entreno en curso en cada cambio
+  useEffect(() => {
+    saveWorkout({ day, routineId, startTime: startTime.toISOString(), exercises, notes: sessionNotes });
+  }, [day, routineId, startTime, exercises, sessionNotes]);
+
+  // Mantener la pantalla encendida mientras se entrena (si el navegador lo permite)
+  useEffect(() => {
+    let lock: WakeLockSentinel | null = null;
+    const request = async () => {
+      try {
+        lock = (await navigator.wakeLock?.request('screen')) ?? null;
+      } catch {
+        /* no soportado o denegado */
+      }
+    };
+    request();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') request();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      lock?.release().catch(() => {});
+    };
   }, []);
 
   const formatDuration = (totalSecs: number) => {
@@ -102,22 +143,11 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
     return `${mins < 10 ? '0' : ''}${mins}:${secs < 10 ? '0' : ''}${secs}`;
   };
 
-  // Find previous records for an exercise from past history logs
+  // Series de la sesión anterior, todas: "80×8 · 80×7 · 80×6"
   const getPreviousPerformance = (exerciseId: string) => {
-    for (const log of historyLogs) {
-      const foundEx = log.exercises.find((e) => e.exerciseId === exerciseId);
-      if (foundEx && foundEx.sets.length > 0) {
-        const completedSets = foundEx.sets.filter((s) => s.completed);
-        if (completedSets.length > 0) {
-          // Return summary of the best or first completed set
-          const bestSet = completedSets.reduce((prev, curr) =>
-            curr.weight > prev.weight ? curr : prev
-          );
-          return `${bestSet.weight}${settings.weightUnit} × ${bestSet.reps}`;
-        }
-      }
-    }
-    return null;
+    const sets = getLastWorkingSets(historyLogs, exerciseId);
+    if (!sets) return null;
+    return sets.map((s) => (s.weight ? `${s.weight}×${s.reps}` : `${s.reps} reps`)).join(' · ');
   };
 
   // Update a set
@@ -130,7 +160,13 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
     setExercises((prev) => {
       const updated = [...prev];
       const targetEx = { ...updated[exerciseIndex] };
-      const updatedSets = [...targetEx.sets];
+      const prevValue = targetEx.sets[setIndex][field];
+      // Al cambiar el peso, se copia a las series siguientes que tenían el mismo valor y no se hicieron
+      const updatedSets = targetEx.sets.map((s, i) =>
+        field === 'weight' && i > setIndex && !s.completed && s.weight === prevValue
+          ? { ...s, weight: value as number }
+          : s
+      );
       updatedSets[setIndex] = {
         ...updatedSets[setIndex],
         [field]: value,
@@ -158,6 +194,7 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
       );
       const rest = exDef?.restSeconds || settings.defaultRestTime || 90;
       setRestDuration(rest);
+      setRestToken((t) => t + 1);
       setIsRestTimerOpen(true);
     }
   };
@@ -287,6 +324,7 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
       <RestTimer
         isOpen={isRestTimerOpen}
         initialSeconds={restDuration}
+        startToken={restToken}
         onClose={() => setIsRestTimerOpen(false)}
         soundEnabled={settings.soundEnabled}
       />
@@ -349,6 +387,7 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
             <button
               onClick={() => {
                 setRestDuration(settings.defaultRestTime || 90);
+                setRestToken((t) => t + 1);
                 setIsRestTimerOpen(true);
               }}
               className="font-mono text-xs sm:text-sm font-bold text-amber-400 hover:underline"
@@ -364,6 +403,15 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
         {exercises.map((exLog, exIdx) => {
           const previousBest = getPreviousPerformance(exLog.exerciseId);
           const exDef = day.exercises.find((e) => e.id === exLog.exerciseId);
+          const suggestion = exDef
+            ? getSuggestion(exDef, getLastWorkingSets(historyLogs, exDef.id), settings.weightUnit)
+            : null;
+          const suggestionStyle =
+            suggestion?.kind === 'up'
+              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+              : suggestion?.kind === 'down'
+                ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                : 'bg-neutral-950/70 border-neutral-800/60 text-neutral-300';
 
           return (
             <div
@@ -399,22 +447,35 @@ export const ActiveWorkout: React.FC<ActiveWorkoutProps> = ({
                           Meta: {exDef.targetSets} × {exDef.targetReps} reps
                         </span>
                       )}
+                      {exDef?.rir && (
+                        <span className="px-2 py-0.5 bg-neutral-800 text-amber-300 text-[11px] font-medium rounded-md">
+                          RIR {exDef.rir}
+                        </span>
+                      )}
+                      {exDef?.restSeconds ? (
+                        <span className="text-[11px] text-neutral-500">
+                          ⏱ {Math.floor(exDef.restSeconds / 60)}:{String(exDef.restSeconds % 60).padStart(2, '0')}
+                        </span>
+                      ) : null}
                     </div>
                   </div>
                 </div>
-
-                {/* Previous record badge */}
-                {previousBest && (
-                  <div className="px-2.5 py-1 bg-amber-500/10 border border-amber-500/30 rounded-lg text-right shrink-0">
-                    <span className="text-[10px] uppercase font-bold text-amber-400 block">
-                      Último
-                    </span>
-                    <span className="font-mono text-xs font-semibold text-neutral-200">
-                      {previousBest}
-                    </span>
-                  </div>
-                )}
               </div>
+
+              {/* Sugerencia de progresión + sesión anterior */}
+              {suggestion && (
+                <div className={`px-3 py-2 border rounded-xl text-xs leading-relaxed ${suggestionStyle}`}>
+                  <span className="font-semibold">
+                    {suggestion.kind === 'up' ? '🚀 ' : suggestion.kind === 'down' ? '↘️ ' : suggestion.kind === 'new' ? '🆕 ' : '🎯 '}
+                    {suggestion.text}
+                  </span>
+                  {previousBest && (
+                    <span className="block mt-0.5 font-mono text-[11px] text-neutral-400">
+                      Última vez: {previousBest}
+                    </span>
+                  )}
+                </div>
+              )}
 
               {/* Notes if any */}
               {exDef?.notes && (

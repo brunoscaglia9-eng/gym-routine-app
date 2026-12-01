@@ -33,6 +33,7 @@ export interface Exercise {
   targetSets: number;
   targetReps: string; // e.g. "8-12" or "10"
   restSeconds: number; // default rest between sets (e.g. 90)
+  rir?: string; // repeticiones en reserva objetivo, e.g. "1-2"
   notes?: string;
   equipment?: string; // Mancuerna, Barra, Polea, Máquina, Peso corporal
 }

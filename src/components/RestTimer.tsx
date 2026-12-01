@@ -1,9 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Play, Pause, Plus, Minus, RotateCcw, X, Minimize2, Maximize2, Bell } from 'lucide-react';
 import { playTimerWarning, playTimerComplete } from '../utils/audio';
 
 interface RestTimerProps {
   initialSeconds: number;
+  // Cambia en cada serie completada: reinicia el reloj aunque el descanso sea el mismo
+  startToken?: number;
   isOpen: boolean;
   onClose: () => void;
   soundEnabled: boolean;
@@ -11,47 +13,62 @@ interface RestTimerProps {
 
 export const RestTimer: React.FC<RestTimerProps> = ({
   initialSeconds,
+  startToken = 0,
   isOpen,
   onClose,
   soundEnabled,
 }) => {
-  const [timeLeft, setTimeLeft] = useState(initialSeconds);
-  const [isRunning, setIsRunning] = useState(true);
+  // El tiempo se calcula contra el reloj real (endsAt), así no se atrasa
+  // cuando el celular bloquea la pantalla y frena los intervalos.
+  const [endsAt, setEndsAt] = useState(() => Date.now() + initialSeconds * 1000);
+  const [pausedLeft, setPausedLeft] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const [isMinimized, setIsMinimized] = useState(false);
   const [totalSeconds, setTotalSeconds] = useState(initialSeconds);
+  const lastAnnounced = useRef<number | null>(null);
+
+  const isRunning = pausedLeft === null;
+  const timeLeft = isRunning ? Math.max(0, Math.ceil((endsAt - now) / 1000)) : pausedLeft;
 
   useEffect(() => {
-    setTimeLeft(initialSeconds);
+    const t = Date.now();
     setTotalSeconds(initialSeconds);
-    setIsRunning(true);
-  }, [initialSeconds]);
+    setEndsAt(t + initialSeconds * 1000);
+    setNow(t);
+    setPausedLeft(null);
+    lastAnnounced.current = null;
+  }, [initialSeconds, startToken]);
 
   useEffect(() => {
-    let interval: ReturnType<typeof setInterval> | null = null;
+    if (!isOpen || !isRunning) return undefined;
+    const interval = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(interval);
+  }, [isOpen, isRunning]);
 
-    if (isOpen && isRunning && timeLeft > 0) {
-      interval = setInterval(() => {
-        setTimeLeft((prev) => {
-          if (prev <= 1) {
-            if (soundEnabled) playTimerComplete();
-            // Try navigator vibrate if supported on mobile
-            if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-              navigator.vibrate([200, 100, 200]);
-            }
-            return 0;
-          }
-          if (prev <= 4 && prev > 1 && soundEnabled) {
-            playTimerWarning();
-          }
-          return prev - 1;
-        });
-      }, 1000);
+  // Avisos sonoros a los 3-2-1 y al terminar (una sola vez por segundo)
+  useEffect(() => {
+    if (!isOpen || !isRunning || lastAnnounced.current === timeLeft) return;
+    lastAnnounced.current = timeLeft;
+    if (timeLeft === 0) {
+      if (soundEnabled) playTimerComplete();
+      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+        navigator.vibrate([200, 100, 200]);
+      }
+    } else if (timeLeft <= 3 && soundEnabled) {
+      playTimerWarning();
     }
+  }, [timeLeft, isOpen, isRunning, soundEnabled]);
 
-    return () => {
-      if (interval) clearInterval(interval);
-    };
-  }, [isOpen, isRunning, timeLeft, soundEnabled]);
+  const toggleRunning = () => {
+    if (isRunning) {
+      setPausedLeft(timeLeft);
+    } else {
+      const t = Date.now();
+      setEndsAt(t + (pausedLeft ?? 0) * 1000);
+      setNow(t);
+      setPausedLeft(null);
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -64,13 +81,23 @@ export const RestTimer: React.FC<RestTimerProps> = ({
   const progressPercent = totalSeconds > 0 ? Math.min(100, ((totalSeconds - timeLeft) / totalSeconds) * 100) : 100;
 
   const addSeconds = (val: number) => {
-    setTimeLeft((prev) => Math.max(0, prev + val));
-    setTotalSeconds((prev) => Math.max(prev, prev + val));
+    if (isRunning) {
+      const t = Date.now();
+      setEndsAt((prev) => Math.max(t, prev + val * 1000));
+      setNow(t);
+    } else {
+      setPausedLeft((prev) => Math.max(0, (prev ?? 0) + val));
+    }
+    if (timeLeft + val > 3) lastAnnounced.current = null;
+    setTotalSeconds((prev) => Math.max(prev, timeLeft + val));
   };
 
   const resetTimer = () => {
-    setTimeLeft(totalSeconds);
-    setIsRunning(true);
+    const t = Date.now();
+    setEndsAt(t + totalSeconds * 1000);
+    setNow(t);
+    setPausedLeft(null);
+    lastAnnounced.current = null;
   };
 
   // Minimized floating pill (e.g. at bottom right)
@@ -82,7 +109,7 @@ export const RestTimer: React.FC<RestTimerProps> = ({
           {formatTime(timeLeft)}
         </span>
         <button
-          onClick={() => setIsRunning(!isRunning)}
+          onClick={toggleRunning}
           className="p-1 hover:text-white text-neutral-400"
           title={isRunning ? 'Pausar' : 'Reanudar'}
         >
@@ -207,7 +234,7 @@ export const RestTimer: React.FC<RestTimerProps> = ({
           </button>
 
           <button
-            onClick={() => setIsRunning(!isRunning)}
+            onClick={toggleRunning}
             className={`flex-1 py-3 px-6 rounded-2xl font-bold flex items-center justify-center gap-2 active:scale-95 transition-all shadow-lg ${
               isRunning
                 ? 'bg-amber-500 hover:bg-amber-400 text-black shadow-amber-500/20'

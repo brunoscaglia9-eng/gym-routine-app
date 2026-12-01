@@ -24,7 +24,22 @@ import {
   saveUserDB,
 } from './utils/db';
 import { applyTheme } from './utils/theme';
-import { DEFAULT_EXERCISES, DEFAULT_ROUTINES } from './data/defaultData';
+import { DEFAULT_EXERCISES, DEFAULT_ROUTINES, ULF_ROUTINE_ID } from './data/defaultData';
+import { loadSavedWorkout, clearSavedWorkout } from './utils/activeWorkoutStore';
+
+const ACTIVE_ROUTINE_KEY = 'gym_active_routine';
+const SYNCED_ROUTINES_KEY = 'gym_synced_default_routines';
+
+// Rutinas por defecto que ya se ofrecieron alguna vez (para no re-agregar
+// una que el usuario borró). Antes de existir esta lista, solo existía la de 4 días.
+function getSyncedDefaultRoutineIds(): string[] {
+  try {
+    const raw = localStorage.getItem(SYNCED_ROUTINES_KEY);
+    return raw ? JSON.parse(raw) : ['routine-standard-split'];
+  } catch {
+    return ['routine-standard-split'];
+  }
+}
 import { Navbar } from './components/Navbar';
 import { BottomNav } from './components/BottomNav';
 import { RoutineManager } from './components/RoutineManager';
@@ -98,7 +113,28 @@ export function App() {
         }
         loadedRoutines = DEFAULT_ROUTINES;
         loadedExercises = DEFAULT_EXERCISES;
+        localStorage.setItem(SYNCED_ROUTINES_KEY, JSON.stringify(DEFAULT_ROUTINES.map((r) => r.id)));
+        localStorage.setItem(ACTIVE_ROUTINE_KEY, ULF_ROUTINE_ID);
       } else {
+        // Agregar rutinas por defecto nuevas (ej: Upper/Lower/Full Body) a quien ya tenía datos
+        const synced = getSyncedDefaultRoutineIds();
+        const existingRoutineIds = new Set(loadedRoutines.map((r) => r.id));
+        const newDefaults = DEFAULT_ROUTINES.filter(
+          (r) => !synced.includes(r.id) && !existingRoutineIds.has(r.id)
+        );
+        for (const r of newDefaults) {
+          const withUser = user ? { ...r, userId: user.id } : r;
+          await saveRoutineDB(withUser);
+          loadedRoutines = [...loadedRoutines, withUser];
+        }
+        if (newDefaults.some((r) => r.id === ULF_ROUTINE_ID)) {
+          localStorage.setItem(ACTIVE_ROUTINE_KEY, ULF_ROUTINE_ID);
+        }
+        localStorage.setItem(
+          SYNCED_ROUTINES_KEY,
+          JSON.stringify([...new Set([...synced, ...DEFAULT_ROUTINES.map((r) => r.id)])])
+        );
+
         // Automatically sync new default exercises into existing storage
         const existingMap = new Map(loadedExercises.map((e) => [e.id, e]));
         let hasNew = false;
@@ -124,7 +160,10 @@ export function App() {
       }
 
       setRoutines(loadedRoutines);
-      setActiveRoutineId(loadedRoutines[0]?.id || '');
+      const savedActiveId = localStorage.getItem(ACTIVE_ROUTINE_KEY);
+      setActiveRoutineId(
+        loadedRoutines.find((r) => r.id === savedActiveId)?.id || loadedRoutines[0]?.id || ''
+      );
       setExercises(loadedExercises);
       setHistoryLogs(loadedHistory);
       setSettings(loadedSettings);
@@ -140,8 +179,21 @@ export function App() {
   };
 
   useEffect(() => {
-    loadAllData();
+    loadAllData().then(() => {
+      // Retomar un entreno que quedó en curso (app cerrada, recarga, etc.)
+      const saved = loadSavedWorkout();
+      if (saved) {
+        if (saved.routineId) setActiveRoutineId(saved.routineId);
+        setActiveWorkoutDay(saved.day);
+        setCurrentTab('workout');
+      }
+    });
   }, []);
+
+  // Recordar la rutina elegida entre sesiones
+  useEffect(() => {
+    if (activeRoutineId) localStorage.setItem(ACTIVE_ROUTINE_KEY, activeRoutineId);
+  }, [activeRoutineId]);
 
   const currentRoutine = routines.find((r) => r.id === activeRoutineId) || routines[0] || null;
 
@@ -316,12 +368,14 @@ export function App() {
     };
     setHistoryLogs((prev) => [sessionWithUser, ...prev]);
     await saveWorkoutSessionDB(sessionWithUser);
+    clearSavedWorkout();
     setActiveWorkoutDay(null);
     setCurrentTab('history');
   };
 
   const handleCancelWorkout = () => {
     if (confirm('¿Seguro que deseas descartar el entrenamiento actual sin guardar?')) {
+      clearSavedWorkout();
       setActiveWorkoutDay(null);
       setCurrentTab('routines');
     }
@@ -424,6 +478,7 @@ export function App() {
             ) : (
               <WorkoutPicker
                 routine={currentRoutine}
+                historyLogs={historyLogs}
                 onStartDay={handleStartWorkout}
                 onGoToRoutines={() => setCurrentTab('routines')}
               />

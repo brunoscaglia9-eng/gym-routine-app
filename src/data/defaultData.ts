@@ -428,9 +428,135 @@ export const DEFAULT_EXERCISES: Exercise[] = [
     notes: 'Potente extensión de cadera proyectando el kettlebell hacia adelante.',
     equipment: 'Kettlebell',
   },
+
+  // --- Agregados para la rutina Upper / Lower / Full Body ---
+  {
+    id: 'ex-incline-db-curl',
+    name: 'Curl Inclinado con Mancuernas',
+    muscleGroup: 'Bíceps',
+    imageUrl: EXERCISE_IMAGES.biceps_curl,
+    targetSets: 2,
+    targetReps: '10-15',
+    restSeconds: 90,
+    notes: 'Banco a 45-60°, brazos colgando detrás del cuerpo: estira mucho el bíceps.',
+    equipment: 'Mancuerna',
+  },
+  {
+    id: 'ex-seated-leg-curl',
+    name: 'Curl Femoral Sentado',
+    muscleGroup: 'Piernas',
+    imageUrl: EXERCISE_IMAGES.leg_curl,
+    targetSets: 3,
+    targetReps: '10-15',
+    restSeconds: 90,
+    notes: 'Sentado estira más el femoral que acostado. Inclina el torso hacia adelante.',
+    equipment: 'Máquina',
+  },
+  {
+    id: 'ex-cable-lateral-raise',
+    name: 'Elevación Lateral en Polea',
+    muscleGroup: 'Hombros',
+    imageUrl: EXERCISE_IMAGES.lateral_raises,
+    targetSets: 3,
+    targetReps: '12-20',
+    restSeconds: 60,
+    notes: 'A una mano. La polea mantiene tensión abajo, donde la mancuerna no la da.',
+    equipment: 'Polea',
+  },
+  {
+    id: 'ex-machine-chest-press',
+    name: 'Press de Pecho en Máquina',
+    muscleGroup: 'Pecho',
+    imageUrl: EXERCISE_IMAGES.bench_press,
+    targetSets: 3,
+    targetReps: '8-12',
+    restSeconds: 120,
+    notes: 'La máquina permite acercarse al fallo con seguridad. Estira bien atrás.',
+    equipment: 'Máquina',
+  },
 ];
 
+// Copia un ejercicio de la biblioteca con objetivos propios para una rutina.
+// Mantiene el mismo id para que el historial y los gráficos sigan conectados.
+function withTargets(
+  id: string,
+  targetSets: number,
+  targetReps: string,
+  restSeconds: number,
+  rir: string,
+  notes?: string
+): Exercise {
+  const base = DEFAULT_EXERCISES.find((e) => e.id === id);
+  if (!base) throw new Error(`Ejercicio por defecto inexistente: ${id}`);
+  return { ...base, targetSets, targetReps, restSeconds, rir, notes: notes ?? base.notes };
+}
+
+// Rutina de 3 días basada en evidencia:
+// - Cada músculo 2 veces por semana (Schoenfeld et al. 2016, 2019).
+// - ~9-12 series efectivas por músculo y semana (Pelland et al. 2024).
+// - Series a 0-2 repeticiones en reserva (Robinson et al. 2023).
+// - Ejercicios que cargan el músculo estirado (curl inclinado, trasnuca, femoral sentado, RDL).
+// - Progresión doble: al completar todas las series en el tope del rango, se sube el peso.
+export const ULF_ROUTINE_ID = 'routine-ulf-3d';
+
+export const ULF_ROUTINE: Routine = {
+  id: ULF_ROUTINE_ID,
+  name: 'Upper · Lower · Full Body (3 días)',
+  description:
+    'Lunes, miércoles y viernes (días no seguidos). Cada músculo 2 veces por semana, 9-12 series semanales, series cerca del fallo y progresión doble: cuando completás todas las series en el tope del rango, subís el peso.',
+  createdAt: new Date().toISOString(),
+  updatedAt: new Date().toISOString(),
+  days: [
+    {
+      id: 'ulf-upper',
+      name: 'Día A: Upper (Torso)',
+      tag: 'Lunes',
+      description: 'Pecho, espalda, hombros y brazos. Haz 2-3 series de calentamiento antes del press banca.',
+      exercises: [
+        withTargets('ex-bench-press', 3, '6-8', 180, '1-2', 'Escápulas juntas y abajo, pies firmes. Baja controlado hasta tocar el pecho.'),
+        withTargets('ex-barbell-row', 3, '6-10', 150, '1-2', 'Torso a ~45°, espalda neutra. Lleva la barra al ombligo y estira bien los brazos abajo.'),
+        withTargets('ex-incline-press', 3, '8-12', 120, '1-2', 'Banco a 30°. Baja profundo para estirar el pecho, sin rebotar.'),
+        withTargets('ex-lat-pulldown', 3, '8-12', 120, '1-2', 'Agarre a la anchura de hombros o neutro. Arriba deja que los dorsales se estiren del todo.'),
+        withTargets('ex-lateral-raises', 3, '12-20', 90, '0-1'),
+        withTargets('ex-incline-db-curl', 2, '10-15', 90, '0-1'),
+        withTargets('ex-overhead-cable-extension', 2, '10-15', 90, '0-1', 'De espaldas a la polea, codos arriba: estira la cabeza larga del tríceps.'),
+      ],
+    },
+    {
+      id: 'ulf-lower',
+      name: 'Día B: Lower (Piernas)',
+      tag: 'Miércoles',
+      description: 'Cuádriceps, femorales, glúteos, gemelos y core. Calienta 2-3 series antes de la sentadilla.',
+      exercises: [
+        withTargets('ex-squat', 3, '5-8', 180, '1-2', 'Baja al menos hasta la paralela con la espalda neutra.'),
+        withTargets('ex-romanian-deadlift', 3, '6-10', 150, '1-2', 'Cadera atrás, rodillas apenas flexionadas, barra pegada a las piernas. Baja hasta sentir el femoral.'),
+        withTargets('ex-leg-press', 3, '10-15', 120, '1-2', 'Rango completo sin despegar la zona lumbar del respaldo.'),
+        withTargets('ex-seated-leg-curl', 3, '10-15', 90, '0-1'),
+        withTargets('ex-calf-raises', 3, '10-15', 90, '0-1', 'Pausa de 1-2 s abajo con el gemelo bien estirado. Nada de rebotes.'),
+        withTargets('ex-cable-crunch', 3, '10-15', 60, '1-2'),
+      ],
+    },
+    {
+      id: 'ulf-full',
+      name: 'Día C: Full Body',
+      tag: 'Viernes',
+      description: 'Cuerpo completo con variantes distintas a los días A y B.',
+      exercises: [
+        withTargets('ex-shoulder-press', 3, '6-10', 150, '1-2'),
+        withTargets('ex-pullups', 3, '6-10', 150, '1-2', 'Peso = lastre extra (0 = peso corporal). Si todavía no te salen 6, usa el jalón al pecho.'),
+        withTargets('ex-bulgarian-split-squat', 3, '8-12', 120, '1-2', 'Peso = cada mancuerna, reps por pierna. Torso un poco inclinado para más glúteo.'),
+        withTargets('ex-machine-chest-press', 3, '8-12', 120, '0-1'),
+        withTargets('ex-leg-curl', 2, '10-15', 90, '0-1'),
+        withTargets('ex-cable-lateral-raise', 3, '12-20', 60, '0-1'),
+        withTargets('ex-biceps-curl', 2, '10-15', 60, '0-1'),
+        withTargets('ex-triceps-pushdown', 2, '10-15', 60, '0-1'),
+      ],
+    },
+  ],
+};
+
 export const DEFAULT_ROUTINES: Routine[] = [
+  ULF_ROUTINE,
   {
     id: 'routine-standard-split',
     name: 'Rutina Frecuencia 2 / 4 Días',
